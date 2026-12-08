@@ -391,7 +391,9 @@ function Handle-Load([System.Net.HttpListenerRequest]$Request, [System.Net.HttpL
     Remove-Item $tokenFile -Force -ErrorAction SilentlyContinue
   }
 
-  if (-not $pdfPath.ToLower().EndsWith(".pdf") -or -not (Test-Path $pdfPath -PathType Leaf)) {
+  # 利用者のPDFのパスは、必ず-LiteralPathで扱う(Handle-Saveも同じ)。名前に半角の[ ]があると、-Pathでは
+  # 「あいまい検索の記号」になり、開けない/似た名前の別のファイルに一致する。
+  if (-not $pdfPath.ToLower().EndsWith(".pdf") -or -not (Test-Path -LiteralPath $pdfPath -PathType Leaf)) {
     Send-Error $Response 400 "not a pdf file" $Request; return
   }
 
@@ -507,8 +509,8 @@ function Handle-Save([System.Net.HttpListenerRequest]$Request, [System.Net.HttpL
           if ([System.IO.File]::Exists($backupTmp)) { Remove-Item -LiteralPath $backupTmp -Force -ErrorAction SilentlyContinue }
         }
       }
-    } elseif (-not $neverOverwrite -and (Test-Path $pdfPath -PathType Leaf) -and -not (Test-Path $bakPath)) {
-      Copy-Item -Path $pdfPath -Destination $bakPath -Force
+    } elseif (-not $neverOverwrite -and (Test-Path -LiteralPath $pdfPath -PathType Leaf) -and -not (Test-Path -LiteralPath $bakPath)) {
+      Copy-Item -LiteralPath $pdfPath -Destination $bakPath -Force
     }
     [System.IO.File]::WriteAllBytes($tmpPath, $data)
     # 一時ファイル書き込み+アトミックな置き換え -- 書き込み中のクラッシュや
@@ -542,7 +544,7 @@ function Handle-Save([System.Net.HttpListenerRequest]$Request, [System.Net.HttpL
       [System.IO.File]::Move($tmpPath, $pdfPath)
     }
   } catch {
-    Remove-Item $tmpPath -Force -ErrorAction SilentlyContinue
+    Remove-Item -LiteralPath $tmpPath -Force -ErrorAction SilentlyContinue
     Send-Error $Response 500 $_.Exception.Message $Request
     return
   }
