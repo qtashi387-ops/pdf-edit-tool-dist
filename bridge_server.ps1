@@ -471,12 +471,15 @@ function Handle-Save([System.Net.HttpListenerRequest]$Request, [System.Net.HttpL
   if (-not (Test-SaveCopyPath $pdfPath) -and -not $Script:ServedPaths.Contains($pdfPath)) { Send-Error $Response 403 "unknown path" $Request; return }
   if (-not $pdfPath.ToLower().EndsWith(".pdf")) { Send-Error $Response 400 "not a pdf path" $Request; return }
 
-  # 番号付きの保存名(<元の名前>_<番号>.pdf。元のパス自身や、旧版の「_編集済み」は含まない)は、既に同じ名前の
+  # 番号付きの保存名(<元の名前>_<番号>.pdf。旧版の「_編集済み」は含まない)は、既に同じ名前の
   # ファイルがあっても、置き換えない: 空いている次の番号(同じ桁数)で保存する。番号は、PDFを開いている間だけ
   # 数えるので、翌日に同じ元ファイルから保存すると、また「_1」になる。ここで置き換えてしまうと、前回の保存や、
   # ページごとの分割で作った「<名前>_1.pdf」などを、黙って失う(.bakは1回目の置き換えの分しか残らない)。
+  # 以前に「送る」で開いたファイル(ServedPaths)も同じ: このサーバーはログオフまで動き続けるので、前に開いた
+  # 「<名前>_1.pdf」を、後で「<名前>.pdf」の保存が置き換えていた。置き換えてよいのは、自動保存(backupCopy)が、
+  # 開いたファイル自身へ書くときだけ。
   # 実際に保存したパスは、応答のpathで返す(index.html側は、次の番号をその続きから数える)。
-  $neverOverwrite = (Test-SaveCopyPath $pdfPath) -and -not $Script:ServedPaths.Contains($pdfPath)
+  $neverOverwrite = (Test-SaveCopyPath $pdfPath) -and -not ($wantBackupCopy -and $Script:ServedPaths.Contains($pdfPath))
   if ($neverOverwrite -and [System.IO.File]::Exists($pdfPath)) {
     $mNum = [regex]::Match($pdfPath, '^(?<prefix>.+)_(?<n>\d{1,9})\.pdf$', [System.Text.RegularExpressions.RegexOptions]::IgnoreCase)
     $numWidth = $mNum.Groups['n'].Value.Length
