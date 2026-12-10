@@ -24,7 +24,10 @@
 #                  ただし、ボディにbackupCopy:trueがあるとき(index.htmlの
 #                  自動保存。2026-11-17)は、.bakではなく、ふつうのPDFの
 #                  "<元の名前>_元のファイル.pdf"を、まだ無いときだけ作る
-#                  (作れなければ、元のファイルは置き換えずに500を返す)
+#                  (作れなければ、元のファイルは置き換えずに500を返す)。
+#                  この自動保存は、ボディのexpectedHash(/__loadや前回の/__saveが返した
+#                  中身のSHA-256)と、今のファイルが同じときだけ置き換える。違う・無い
+#                  (移動・改名)・値が無いときは、何もせず409を返す
 #   GET  /__font    Windowsライセンスのシステムフォント(MSゴシック/明朝、
 #                  游ゴシック等)を1書体分抽出してJSONで返す。許可された
 #                  キーのみ受け付ける(下記FontDefs参照)。フォントファイル
@@ -377,6 +380,18 @@ function Send-Error([System.Net.HttpListenerResponse]$Response, [int]$StatusCode
   $Response.OutputStream.Close()
 }
 
+# 自動保存の「開いた時点と中身が同じか」の確認に使う。日時や大きさではなく、中身そのものを比べる。
+# $Sourceは、バイト配列かStream。
+function Get-Sha256Hex($Source) {
+  $sha = [System.Security.Cryptography.SHA256]::Create()
+  try { return [BitConverter]::ToString($sha.ComputeHash($Source)).Replace("-", "") } finally { $sha.Dispose() }
+}
+
+function Get-PdfFileSha256([string]$Path) {
+  $stream = [System.IO.File]::OpenRead($Path)
+  try { return Get-Sha256Hex $stream } finally { $stream.Dispose() }
+}
+
 function Handle-Load([System.Net.HttpListenerRequest]$Request, [System.Net.HttpListenerResponse]$Response) {
   $qs = [System.Web.HttpUtility]::ParseQueryString($Request.Url.Query)
   $token = $qs["open"]
@@ -422,6 +437,7 @@ function Handle-Load([System.Net.HttpListenerRequest]$Request, [System.Net.HttpL
     filename = [System.IO.Path]::GetFileName($pdfPath)
     path     = $pdfPath
     data     = [Convert]::ToBase64String($data)
+    hash     = Get-Sha256Hex $data # 自動保存が、上書きの前に「開いた時点と同じ中身か」を確かめるため
   } $Request
 }
 
@@ -457,6 +473,8 @@ function Handle-Save([System.Net.HttpListenerRequest]$Request, [System.Net.HttpL
     $data = [Convert]::FromBase64String($body.data)
     # 自動保存(index.html)が付ける印。元の内容の控え「<元の名前>_元のファイル.pdf」を、まだ無いときだけ作らせる。
     $wantBackupCopy = ($body.backupCopy -eq $true)
+    # 自動保存が付ける、開いた時点(または前回の自動保存)の中身の値(/__loadと/__saveが返すhash)。
+    $expectedHash = [string]$body.expectedHash
   } catch {
     Send-Error $Response 400 "malformed request" $Request; return
   }
@@ -490,6 +508,18 @@ function Handle-Save([System.Net.HttpListenerRequest]$Request, [System.Net.HttpL
     }
     if (-not $freePath) { Send-Error $Response 409 "no free number" $Request; return }
     $pdfPath = $freePath
+  }
+
+  # 自動保存(開いたファイル自身への上書き)は、開いた時点(または前回の自動保存)と中身が同じときだけ。ほかの人・
+  # もう1つの画面・別のソフトが書き換えたあとや、移動・改名のあとに、黙って上書き・作り直しをしない(409)。
+  # 値を付けてこない自動保存(古い画面)も、確かめられないので、置き換えない。
+  if ($wantBackupCopy -and -not $neverOverwrite) {
+    try {
+      $unchanged = $expectedHash -and [System.IO.File]::Exists($pdfPath) -and ((Get-PdfFileSha256 $pdfPath) -eq $expectedHash)
+    } catch {
+      Send-Error $Response 500 $_.Exception.Message $Request; return
+    }
+    if (-not $unchanged) { Send-Error $Response 409 "file changed" $Request; return }
   }
 
   $tmpPath = "$pdfPath.tmp-$PID-$([guid]::NewGuid().ToString('N'))"
@@ -553,7 +583,10 @@ function Handle-Save([System.Net.HttpListenerRequest]$Request, [System.Net.HttpL
   }
 
   $result = @{ ok = $true; path = $pdfPath }
-  if ($wantBackupCopy) { $result.backup = $backupCopyPath; $result.backupCreated = $backupCopyCreated } # 自動保存への知らせ(この応答を見て、控えを作った旨を通知する)
+  if ($wantBackupCopy) {
+    # 自動保存への知らせ(この応答を見て、控えを作った旨を通知する)。hashは、次の自動保存が比べる値。
+    $result.backup = $backupCopyPath; $result.backupCreated = $backupCopyCreated; $result.hash = Get-Sha256Hex $data
+  }
   Send-JsonResponse $Response 200 $result $Request
 }
 
