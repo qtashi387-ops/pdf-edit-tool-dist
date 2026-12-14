@@ -196,12 +196,15 @@ function Find-FaceIndex([byte[]]$Buf, [string]$TargetFamily) {
 # SFNTのテーブルは4バイト境界にゼロパディングされる必要がある --
 # チェックサム計算(Get-SfntChecksum)とテーブル本体の再パック(Extract-Face)の
 # 両方で同じパディングが必要になるため、共通ヘルパーに切り出す。
+#
+# 【戻り値の「,」は外さない】PowerShellは、関数が返す配列を、1要素(ここでは1バイト)ずつばらして返す。
+# 「,」で包まないと、数MBの表が、1バイトずつの配列(Object[])になり、数秒〜数十秒かかる(2026-12-14に直した)。
 function Get-PaddedTo4Bytes([byte[]]$Data) {
   $pad = (4 - ($Data.Length % 4)) % 4
-  if ($pad -eq 0) { return $Data }
+  if ($pad -eq 0) { return ,$Data }
   $padded = New-Object byte[] ($Data.Length + $pad)
   [Array]::Copy($Data, $padded, $Data.Length)
-  return $padded
+  return ,$padded
 }
 
 function Get-SfntChecksum([byte[]]$Data) {
@@ -287,7 +290,13 @@ function Extract-Face([byte[]]$Buf, [int]$FaceIndex) {
   if ($headIdx -ge 0) {
     $headOff = $newEntries[$headIdx].Offset
     $fontBytes[$headOff + 8] = 0; $fontBytes[$headOff + 9] = 0; $fontBytes[$headOff + 10] = 0; $fontBytes[$headOff + 11] = 0
-    $checksum = Get-SfntChecksum $fontBytes
+    # フォント全体(checkSumAdjustmentを0にした状態)の検査値は、「見出し+表の目録」の検査値と、各表の検査値(元の目録に
+    # 書いてある値。表は4バイト境界に詰めてあるので、全体の和は、表ごとの和の合計に等しい)の合計になる。
+    # 以前は、数MBある本体を、1バイトずつのPowerShellの繰り返しで全部足していて、1つの書体で30〜200秒かかった(2026-12-14)。
+    # Windowsの5つの書体(6面)で、以前の計算と、結果がバイト単位で同じことを確認済み。
+    [uint64]$checksum = [uint64](Get-SfntChecksum $headerBytes)
+    $checksum = ($checksum + [uint64](Get-SfntChecksum $dirBytes)) % 4294967296
+    foreach ($ne in $newEntries) { $checksum = ($checksum + [uint64]$ne.Checksum) % 4294967296 }
     # 0xB1B0AFBA(10進2981146554)はSFNT "head"テーブルのcheckSumAdjustment用
     # マジックナンバー。16進リテラルのまま書くとPowerShellがInt32の負数
     # (-1313820742)として解釈し、減算結果がuint32の範囲を超えてキャスト例外に
@@ -296,7 +305,7 @@ function Extract-Face([byte[]]$Buf, [int]$FaceIndex) {
     Write-UInt32BE $fontBytes ($headOff + 8) ([uint32]$adjustment)
   }
 
-  return $fontBytes
+  return ,$fontBytes # 「,」の理由は、Get-PaddedTo4Bytesの上のコメント
 }
 
 function Resolve-SystemFont([string]$Key) {
